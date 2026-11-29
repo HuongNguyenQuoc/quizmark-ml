@@ -124,20 +124,38 @@ def summarize(samples: list[Sample]) -> str:
 
 
 def split_by_sheet(samples: list[Sample], val_frac: float = 0.15, test_frac: float = 0.15, seed: int = 42):
-    """Chia train/val/test THEO LẦN QUÉT (không chia theo từng ô) để độ chính xác đo được sát thực tế."""
-    sheets = sorted({s.sheet_id for s in samples})
-    if len(sheets) < 3:
-        raise ValueError(f"Cần ít nhất 3 lần quét để chia train/val/test (hiện có {len(sheets)}).")
-    random.Random(seed).shuffle(sheets)
-    n_test = max(1, round(len(sheets) * test_frac))
-    n_val = max(1, round(len(sheets) * val_frac))
-    test_ids = set(sheets[:n_test])
-    val_ids = set(sheets[n_test:n_test + n_val])
+    """Chia train/val/test THEO LẦN QUÉT và phân tầng theo mẫu phiếu (stratified by template)."""
+    sheet_to_tpl = {s.sheet_id: s.template for s in samples}
+    if len(sheet_to_tpl) < 3:
+        raise ValueError("Cần ít nhất 3 lần quét để chia train/val/test. (Hiện có {len(sheet_to_tpl)} lần quét.)")
+
+    rng = random.Random(seed)
+    by_tpl: dict[int, list[str]] = {}
+    for sid, tpl in sheet_to_tpl.items():
+        by_tpl.setdefault(tpl, []).append(sid)
+
+    val_ids, test_ids = set(), set()
+    for _, sids in sorted(by_tpl.items()):
+        rng.shuffle(sids)
+        if len(sids) >= 3:
+            n_test = max(1, round(len(sids) * test_frac))
+            n_val = max(1, round(len(sids) * val_frac))
+            test_ids.update(sids[:n_test])
+            val_ids.update(sids[n_test:n_test + n_val])
+        elif len(sids) == 2:
+            test_ids.add(sids[0]) # Mẫu chỉ có 2 tờ (vd: 40 câu) -> 1 tờ vào test, 1 tờ tự vào train
+
+    if not test_ids or not val_ids:
+        all_sids = sorted(sheet_to_tpl)
+        rng.shuffle(all_sids)
+        n_test = max(1, round(len(all_sids) * test_frac))
+        n_val = max(1, round(len(all_sids) * val_frac))
+        test_ids, val_ids = set(all_sids[:n_test]), set(all_sids[n_test:n_test + n_val])
+
     train = [s for s in samples if s.sheet_id not in test_ids and s.sheet_id not in val_ids]
     val = [s for s in samples if s.sheet_id in val_ids]
     test = [s for s in samples if s.sheet_id in test_ids]
     return train, val, test
-
 
 # ---------------- Ảnh ----------------
 
