@@ -127,7 +127,7 @@ def split_by_sheet(samples: list[Sample], val_frac: float = 0.15, test_frac: flo
     """Chia train/val/test THEO LẦN QUÉT và phân tầng theo mẫu phiếu (stratified by template)."""
     sheet_to_tpl = {s.sheet_id: s.template for s in samples}
     if len(sheet_to_tpl) < 3:
-        raise ValueError("Cần ít nhất 3 lần quét để chia train/val/test. (Hiện có {len(sheet_to_tpl)} lần quét.)")
+        raise ValueError(f"Cần ít nhất 3 lần quét để chia train/val/test. (Hiện có {len(sheet_to_tpl)} lần quét.)")
 
     rng = random.Random(seed)
     by_tpl: dict[int, list[str]] = {}
