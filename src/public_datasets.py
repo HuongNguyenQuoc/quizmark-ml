@@ -12,6 +12,8 @@ API key Roboflow/Kaggle, pipeline vẫn chạy trọn vẹn mà không báo lỗ
 from __future__ import annotations
 
 import shutil
+import tempfile
+import zipfile
 from pathlib import Path
 from typing import Mapping
 
@@ -34,6 +36,7 @@ BUBBLE_LABEL_ALIASES: dict[str, str] = {
     "checked": "filled",
     "erased": "erased",
     "crossed": "erased",
+    "crossedout": "erased",
     "crossed-out": "erased",
     "crossed_out": "erased",
     "canceled": "erased",
@@ -75,8 +78,9 @@ def import_public_bubble_folder(
     normalize_bg: bool = True,
     max_per_class: int = 15000,
 ) -> dict[str, int]:
-    """Quét đệ quy thư mục dataset công khai (Afifi / Kaggle), gom về `<dst_dir>/<empty|filled|erased>/`.
-    Ảnh được chuyển sang grayscale và (tuỳ chọn) chuẩn hóa nền giấy ~245 cho đồng nhất với BubbleNet v2.
+    """Quét thư mục dataset công khai (Afifi / Kaggle) — hỗ trợ cả ảnh rời LẪN file `.zip` nén sẵn
+    (ví dụ upload thẳng `confirmed.zip`, `crossedout.zip`, `empty.zip` lên Drive cho nhanh).
+    Ảnh được giải nén ra ổ SSD tạm, chuyển grayscale, chuẩn hóa nền giấy ~245 và gom về `<dst_dir>/<empty|filled|erased>/`.
     """
     src = Path(src_dir)
     dst = Path(dst_dir)
@@ -88,29 +92,47 @@ def import_public_bubble_folder(
         (dst / cls).mkdir(parents=True, exist_ok=True)
 
     exts = {".png", ".jpg", ".jpeg", ".bmp", ".tif", ".tiff"}
-    for path in sorted(src.rglob("*")):
-        if not path.is_file() or path.suffix.lower() not in exts:
-            continue
-        mapped = None
-        for parent in path.parents:
-            key = parent.name.strip().lower().replace(" ", "_")
-            if key in BUBBLE_LABEL_ALIASES:
-                mapped = BUBBLE_LABEL_ALIASES[key]
-                break
-            if parent == src:
-                break
-        if mapped is None or counts[mapped] >= max_per_class:
-            continue
 
-        gray = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
-        if gray is None or min(gray.shape[:2]) < 10:
-            continue
-        if normalize_bg:
-            gray = normalize_cell_background(gray)
-        out_name = f"{source_tag}_{mapped}_{counts[mapped]:06d}.png"
-        cv2.imwrite(str(dst / mapped / out_name), gray)
-        counts[mapped] += 1
+    def _scan_root(scan_dir: Path) -> None:
+        for path in sorted(scan_dir.rglob("*")):
+            if not path.is_file() or path.suffix.lower() not in exts:
+                continue
+            if path.name.startswith("._") or "__MACOSX" in path.parts:
+                continue
+            mapped = None
+            for parent in path.parents:
+                key = parent.name.strip().lower().replace(" ", "_")
+                if key in BUBBLE_LABEL_ALIASES:
+                    mapped = BUBBLE_LABEL_ALIASES[key]
+                    break
+                if parent == scan_dir:
+                    break
+            if mapped is None or counts[mapped] >= max_per_class:
+                continue
 
+            gray = cv2.imread(str(path), cv2.IMREAD_GRAYSCALE)
+            if gray is None or min(gray.shape[:2]) < 10:
+                continue
+            if normalize_bg:
+                gray = normalize_cell_background(gray)
+            out_name = f"{source_tag}_{mapped}_{counts[mapped]:06d}.png"
+            cv2.imwrite(str(dst / mapped / out_name), gray)
+            counts[mapped] += 1
+
+    # 1. Nếu người dùng upload nguyên các file .zip lên Drive -> giải nén ra ổ tạm siêu tốc rồi đọc
+    zips = sorted(src.glob("*.zip"))
+    if zips:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_root = Path(tmp)
+            for zpath in zips:
+                target_sub = tmp_root / zpath.stem
+                target_sub.mkdir(parents=True, exist_ok=True)
+                with zipfile.ZipFile(zpath) as zf:
+                    zf.extractall(target_sub)
+            _scan_root(tmp_root)
+
+    # 2. Đồng thời vẫn hỗ trợ nếu người dùng đã giải nén sẵn ảnh rời trong thư mục
+    _scan_root(src)
     return counts
 
 
