@@ -21,7 +21,7 @@ import torch.nn as nn
 from onnx import TensorProto, helper, numpy_helper
 
 from .config import CLASSES, INPUT_SIZE, ONNX_OPSET
-from .data import Sample, preprocess, read_gray
+from .data import Sample, normalize_cell_background, preprocess, read_gray
 from .model import BubbleNet
 
 # Các phép toán OpenCV 4.5.3 DNN đọc chắc chắn được
@@ -119,14 +119,23 @@ def export_onnx(model: nn.Module, out_path, method: str = "auto") -> dict:
             "size_kb": round(out_path.stat().st_size / 1024, 1)}
 
 
-def save_test_vectors(model: nn.Module, samples: list[Sample], out_path, n: int = 64, seed: int = 0) -> int:
+def save_test_vectors(
+    model: nn.Module,
+    samples: list[Sample],
+    out_path,
+    n: int = 64,
+    seed: int = 0,
+    normalize_bg: bool = False,
+) -> int:
     """Lưu input đã tiền xử lý + logits của PyTorch + ảnh ô gốc, để verify_onnx.py so khớp trên OpenCV 4.5.3.
     Chỉ dùng mảng số thuần (không pickle) để đọc được bằng numpy 1.x trong môi trường Python 3.9."""
     model = model.eval().cpu()
     rng = np.random.default_rng(seed)
     picks = rng.choice(len(samples), size=min(n, len(samples)), replace=False)
     raws = [read_gray(samples[i].path) for i in picks]
-    inputs = np.stack([preprocess(g) for g in raws])[:, None].astype(np.float32)  # (N, 1, 32, 32)
+    if normalize_bg:
+        raws = [normalize_cell_background(g) for g in raws]
+    inputs = np.stack([preprocess(g, normalize_bg=False) for g in raws])[:, None].astype(np.float32)  # (N, 1, 32, 32)
     with torch.no_grad():
         logits = model(torch.from_numpy(inputs)).numpy().astype(np.float32)
     h_max, w_max = max(g.shape[0] for g in raws), max(g.shape[1] for g in raws)

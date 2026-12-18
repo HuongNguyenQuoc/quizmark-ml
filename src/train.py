@@ -19,10 +19,11 @@ from .model import BubbleNet
 class BubbleDataset(Dataset):
     """Nạp toàn bộ ảnh vào RAM (vài nghìn ảnh nhỏ, không đáng kể)."""
 
-    def __init__(self, samples: list[Sample], train: bool):
+    def __init__(self, samples: list[Sample], train: bool, normalize_bg: bool = False):
         self.images = [read_gray(s.path) for s in samples]
         self.labels = np.array([LABEL_TO_INDEX[s.label] for s in samples], dtype=np.int64)
         self.train = train
+        self.normalize_bg = normalize_bg
 
     def __len__(self):
         return len(self.images)
@@ -30,8 +31,8 @@ class BubbleDataset(Dataset):
     def __getitem__(self, i):
         img = self.images[i]
         if self.train:
-            img = augment(img, np.random.default_rng())
-        x = preprocess(img)[None, :, :]  # (1, 32, 32)
+            img = augment(img, np.random.default_rng(), faint_pencil_aug=self.normalize_bg)
+        x = preprocess(img, normalize_bg=self.normalize_bg)[None, :, :]  # (1, 32, 32)
         return torch.from_numpy(x), int(self.labels[i])
 
 
@@ -56,10 +57,10 @@ def _predict_loader(model: nn.Module, loader: DataLoader, device: str) -> np.nda
     return np.concatenate(out) if out else np.zeros((0, len(CLASSES)), dtype=np.float32)
 
 
-def predict(model: nn.Module, samples: list[Sample], device: Optional[str] = None) -> np.ndarray:
+def predict(model: nn.Module, samples: list[Sample], device: Optional[str] = None, normalize_bg: bool = False) -> np.ndarray:
     """Xác suất (N, 3) theo thứ tự CLASSES."""
     device = device or next(model.parameters()).device.type
-    loader = DataLoader(BubbleDataset(samples, train=False), batch_size=512, shuffle=False)
+    loader = DataLoader(BubbleDataset(samples, train=False, normalize_bg=normalize_bg), batch_size=512, shuffle=False)
     return _predict_loader(model, loader, device)
 
 
@@ -73,18 +74,19 @@ def train(
     seed: int = 42,
     num_workers: int = 2,
     device: Optional[str] = None,
+    normalize_bg: bool = False,
     log: Callable[[str], None] = print,
 ) -> BubbleNet:
     """Train và trả về model có macro-F1 trên tập val tốt nhất."""
     torch.manual_seed(seed)
     np.random.seed(seed)
     device = device or pick_device()
-    log(f"Thiết bị: {device} | train={len(train_samples)} ô, val={len(val_samples)} ô")
+    log(f"Thiết bị: {device} | train={len(train_samples)} ô, val={len(val_samples)} ô | normalize_bg={normalize_bg}")
 
-    train_ds = BubbleDataset(train_samples, train=True)
+    train_ds = BubbleDataset(train_samples, train=True, normalize_bg=normalize_bg)
     train_dl = DataLoader(train_ds, batch_size=batch_size, shuffle=True, num_workers=num_workers,
                           persistent_workers=num_workers > 0)
-    val_dl = DataLoader(BubbleDataset(val_samples, train=False), batch_size=512, shuffle=False)
+    val_dl = DataLoader(BubbleDataset(val_samples, train=False, normalize_bg=normalize_bg), batch_size=512, shuffle=False)
 
     model = BubbleNet().to(device)
     criterion = nn.CrossEntropyLoss(weight=_class_weights(train_ds.labels).to(device))

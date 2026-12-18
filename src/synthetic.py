@@ -20,36 +20,104 @@ def _line(img, p1, p2, tone, thickness=2):
     cv2.line(img, p1, p2, int(tone), thickness, cv2.LINE_AA)
 
 
-def make_cell(kind: str, rng: np.random.Generator, w: int, h: int) -> np.ndarray:
-    """Một ô giả: vòng tròn in sẵn (+ chữ cái mờ), rồi tô / tẩy / gạch tuỳ `kind`."""
-    bg = int(rng.integers(175, 245))
+def make_cell(
+    kind: str,
+    rng: np.random.Generator,
+    w: int,
+    h: int,
+    shape: str | None = None,
+    normalized_bg: bool = False,
+) -> np.ndarray:
+    """Một ô giả v2: hỗ trợ ô tròn / bầu dục / vuông + tô đậm & bút chì 2B nhạt + tẩy/gạch X thực tế."""
+    bg = int(rng.integers(236, 250)) if normalized_bg else int(rng.integers(165, 248))
     img = np.full((h, w), bg, np.uint8)
-    cx, cy = int(round(w / 2 + rng.uniform(-1.5, 1.5))), int(round(h / 2 + rng.uniform(-1.5, 1.5)))
+    cx = int(round(w / 2 + rng.uniform(-1.5, 1.5)))
+    cy = int(round(h / 2 + rng.uniform(-1.5, 1.5)))
     r = int(min(w, h) * 0.38)
-    ring = int(max(0, bg - rng.uniform(70, 120)))
-    cv2.circle(img, (cx, cy), r, ring, 1, lineType=cv2.LINE_AA)
-    if rng.random() < 0.7:  # chữ A/B/C/D in mờ trong ô
-        cv2.putText(img, "ABCD"[int(rng.integers(4))], (cx - r // 2, cy + r // 2),
-                    cv2.FONT_HERSHEY_SIMPLEX, r / 22, ring, 1, cv2.LINE_AA)
+    ring = int(max(0, bg - rng.uniform(65, 130)))
+
+    if shape is None:
+        shape = rng.choice(["circle", "circle", "circle", "oval", "square"])
+
+    if shape == "square":
+        cv2.rectangle(img, (cx - r, cy - r), (cx + r, cy + r), ring, 1, lineType=cv2.LINE_AA)
+    elif shape == "oval":
+        rx = max(3, int(r * rng.uniform(1.05, 1.22)))
+        ry = max(3, int(r * rng.uniform(0.76, 0.92)))
+        cv2.ellipse(img, (cx, cy), (rx, ry), 0, 0, 360, ring, 1, lineType=cv2.LINE_AA)
+    else:
+        cv2.circle(img, (cx, cy), r, ring, 1, lineType=cv2.LINE_AA)
+
+    if rng.random() < 0.72:  # chữ A/B/C/D hoặc chữ số 0-9 in mờ trong ô
+        ch = "ABCD0123456789"[int(rng.integers(14))]
+        cv2.putText(
+            img,
+            ch,
+            (cx - r // 2, cy + r // 2),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            max(0.28, r / 23.0),
+            ring,
+            1,
+            cv2.LINE_AA,
+        )
 
     if kind == "filled":
-        tone = int(rng.uniform(15, 120))  # đậm → nhạt
-        cv2.circle(img, (cx, cy), int(r * rng.uniform(0.7, 1.0)), tone, -1, lineType=cv2.LINE_AA)
+        # 40% mô phỏng bút chì 2B nhạt ngoài đời thật (độ tương phản chỉ 22..65 mức xám so với nền giấy),
+        # 60% mô phỏng bút chì đậm / bút bi đen (độ tương phản 70..220 mức xám).
+        if rng.random() < 0.40:
+            delta = rng.uniform(22, 65)
+            tone = int(max(30, bg - delta))
+            fill_r = int(r * rng.uniform(0.76, 0.98))
+            if shape == "square":
+                cv2.rectangle(img, (cx - fill_r, cy - fill_r), (cx + fill_r, cy + fill_r), tone, -1, lineType=cv2.LINE_AA)
+            else:
+                cv2.circle(img, (cx, cy), fill_r, tone, -1, lineType=cv2.LINE_AA)
+            # Thêm vân chì nhẹ dạng nét gạch song song bên trong ô
+            for _ in range(int(rng.integers(4, 9))):
+                ox1, oy1 = int(cx + rng.uniform(-fill_r, fill_r) * 0.7), int(cy + rng.uniform(-fill_r, fill_r) * 0.7)
+                ox2, oy2 = int(cx + rng.uniform(-fill_r, fill_r) * 0.7), int(cy + rng.uniform(-fill_r, fill_r) * 0.7)
+                _line(img, (ox1, oy1), (ox2, oy2), max(15, tone - rng.uniform(4, 18)), 1)
+        else:
+            tone = int(max(10, bg - rng.uniform(75, 225)))
+            fill_r = int(r * rng.uniform(0.72, 1.0))
+            if shape == "square":
+                cv2.rectangle(img, (cx - fill_r, cy - fill_r), (cx + fill_r, cy + fill_r), tone, -1, lineType=cv2.LINE_AA)
+            else:
+                cv2.circle(img, (cx, cy), fill_r, tone, -1, lineType=cv2.LINE_AA)
     elif kind == "erased":
-        if rng.random() < 0.5:  # tẩy: vết mờ loang + vệt cục tẩy
-            cv2.circle(img, (cx, cy), int(r * 0.9), int(bg - rng.uniform(25, 70)), -1, lineType=cv2.LINE_AA)
-            for _ in range(int(rng.integers(2, 5))):
+        mode = rng.random()
+        if mode < 0.45:  # gạch chéo X sắc nét (rất phổ biến trên phiếu thật & bộ Afifi)
+            d, tone = int(r * rng.uniform(0.85, 1.15)), int(max(15, bg - rng.uniform(80, 180)))
+            thick = int(rng.integers(1, 3))
+            _line(img, (cx - d, cy - d), (cx + d, cy + d), tone, thick)
+            _line(img, (cx - d, cy + d), (cx + d, cy - d), tone, thick)
+        elif mode < 0.80:  # tẩy cục tẩy: để lại viền nhòe lệch + vệt chà sáng giữa tâm
+            smudge_tone = int(bg - rng.uniform(12, 32))
+            cv2.ellipse(
+                img,
+                (cx + int(rng.integers(-2, 3)), cy + int(rng.integers(-2, 3))),
+                (int(r * 1.15), int(r * 0.85)),
+                float(rng.uniform(0, 180)),
+                0,
+                360,
+                smudge_tone,
+                -1,
+                lineType=cv2.LINE_AA,
+            )
+            # Cục tẩy chà sáng phần giữa tâm ô
+            cv2.circle(img, (cx, cy), max(2, int(r * rng.uniform(0.45, 0.72))), int(bg - rng.uniform(2, 10)), -1, lineType=cv2.LINE_AA)
+            for _ in range(int(rng.integers(3, 6))):
                 p1 = (int(rng.integers(0, w)), int(rng.integers(0, h)))
                 p2 = (int(rng.integers(0, w)), int(rng.integers(0, h)))
-                _line(img, p1, p2, bg - rng.uniform(0, 15))
-        else:  # gạch chéo
-            d, tone = int(r * 0.9), rng.uniform(20, 90)
-            _line(img, (cx - d, cy - d), (cx + d, cy + d), tone)
-            _line(img, (cx - d, cy + d), (cx + d, cy - d), tone)
+                _line(img, p1, p2, bg - rng.uniform(0, 10), 2)
+        else:  # gạch ngang 1 nét hoặc chấm lệch
+            d, tone = int(r * 1.1), int(max(20, bg - rng.uniform(70, 160)))
+            _line(img, (cx - d, cy), (cx + d, cy), tone, 2)
 
     out = img.astype(np.float32)
-    out += np.linspace(-1, 1, w)[None, :] * rng.uniform(-20, 20)  # ánh sáng không đều
-    out += rng.normal(0, rng.uniform(1, 6), out.shape)
+    if not normalized_bg:
+        out += np.linspace(-1, 1, w)[None, :] * rng.uniform(-18, 18)  # ánh sáng không đều
+    out += rng.normal(0, rng.uniform(1.0, 5.5), out.shape)
     return np.clip(out, 0, 255).astype(np.uint8)
 
 

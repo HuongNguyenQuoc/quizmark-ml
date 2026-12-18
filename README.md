@@ -18,8 +18,11 @@ quét phiếu mẫu 1–5          →  quizmark-ml/data/*.zip     →  sửa nh
 ```
 
 1. **Thu dữ liệu**: trong app bản debug, vào Tài khoản → "Công cụ dữ liệu (chỉ bản debug)".
-2. **Train**: mở [`notebooks/train_colab.ipynb`](notebooks/train_colab.ipynb) trên Google Colab rồi chạy lần lượt từng ô.
-3. **Đưa vào app**: chép `bubble_classifier_v{N}.onnx` vào `QuizMark/app/src/main/assets/models/` và chép một bản vào thư mục `models/` của repo này.
+2. **Train trên Google Colab Pro (cho Mẫu 6 — Chấm AI 100% offline)**:
+   - **Model 1 — Định vị vùng (`omr_layout_v1.onnx`, YOLO11n)**: mở [`notebooks/train_layout_yolo_colab.ipynb`](notebooks/train_layout_yolo_colab.ipynb) trên Colab Pro (GPU L4/A100/T4), chạy lần lượt từng ô để sinh 5.000+ ảnh đa bố cục (+ tùy chọn gộp Roboflow Universe) và xuất `omr_layout_v1.onnx` lên Drive.
+   - **Model 2 — Phân loại ô v2 (`bubble_classifier_v2.onnx`, BubbleNet)**: mở [`notebooks/train_bubble_v2_colab.ipynb`](notebooks/train_bubble_v2_colab.ipynb) để gộp ảnh thật từ app + bộ công khai (Afifi 33.540 ô, Kaggle Bubble Answer) + dữ liệu giả lập v2 (bút chì nhạt + ô vuông + tẩy xóa, chuẩn hóa ánh sáng nền giấy) và xuất `bubble_classifier_v2.onnx`.
+   - *(Notebook cũ v1 cho dữ liệu thu từ app vẫn giữ nguyên tại [`notebooks/train_colab.ipynb`](notebooks/train_colab.ipynb).)*
+3. **Đưa vào app**: chép `omr_layout_v1.onnx` và `bubble_classifier_v2.onnx` vào `QuizMark/app/src/main/assets/models/` và chép một bản vào thư mục `models/` của repo này.
 
 Chưa có dữ liệu thật thì đặt `USE_SYNTHETIC = True` trong notebook để chạy thử bằng dữ liệu giả.
 

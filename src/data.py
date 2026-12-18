@@ -17,7 +17,7 @@ from typing import Iterable, Optional
 import cv2
 import numpy as np
 
-from .config import CLASSES, IGNORE, INPUT_SIZE, TEMPLATE_NAMES
+from .config import CLASSES, IGNORE, INPUT_SIZE, NORM_SIGMA_DIVISOR, NORM_TARGET_BG, TEMPLATE_NAMES
 
 AUTO_LABELS = ("empty", "filled")
 
@@ -109,6 +109,40 @@ def load_samples(data_dir, overrides: Optional[LabelOverrides] = None, include_i
     return samples
 
 
+def load_external_bubbles(root_dir, source_tag: str = "ext", template: int = 6) -> list[Sample]:
+    """Đọc thêm ô đã gán nhãn sẵn trong thư mục <root_dir>/<empty|filled|erased>/*.{png,jpg,jpeg}.
+    Mỗi nhóm ~40 ảnh được gán chung 1 sheet_id giả để chia tập ổn định theo nhóm.
+    """
+    root = Path(root_dir)
+    if not root.is_dir():
+        return []
+    samples: list[Sample] = []
+    exts = ("*.png", "*.jpg", "*.jpeg", "*.bmp")
+    for cls in CLASSES:
+        cls_dir = root / cls
+        if not cls_dir.is_dir():
+            continue
+        files: list[Path] = []
+        for pattern in exts:
+            files.extend(cls_dir.glob(pattern))
+        for idx, path in enumerate(sorted(files)):
+            group_id = f"{source_tag}-{cls}-{idx // 40:04d}"
+            samples.append(
+                Sample(
+                    path=path,
+                    name=f"{source_tag}_{cls}_{path.name}",
+                    sheet_id=group_id,
+                    template=template,
+                    region="ans",
+                    position=f"q{(idx % 40) + 1}",
+                    option="ABCD"[idx % 4],
+                    auto_label="filled" if cls == "filled" else "empty",
+                    label=cls,
+                )
+            )
+    return samples
+
+
 def summarize(samples: list[Sample]) -> str:
     lines = [f"Tổng: {len(samples)} ô từ {len({s.sheet_id for s in samples})} lần quét"]
     by_label = Counter(s.label for s in samples)
@@ -166,27 +200,49 @@ def read_gray(path) -> np.ndarray:
     return img
 
 
-def preprocess(gray_u8: np.ndarray) -> np.ndarray:
-    """ĐÚNG NHƯ APP: resize 32x32 bằng INTER_AREA → float32 → chia 255. Trả về mảng (32, 32)."""
-    resized = cv2.resize(gray_u8, (INPUT_SIZE, INPUT_SIZE), interpolation=cv2.INTER_AREA)
+def normalize_illumination(gray_u8: np.ndarray) -> np.ndarray:
+    """Chuẩn hóa ánh sáng nền giấy cho ảnh toàn phiếu (khớp 100% công thức Kotlin)."""
+    h, w = gray_u8.shape[:2]
+    sigma = max(15.0, min(h, w) / NORM_SIGMA_DIVISOR)
+    bg = cv2.GaussianBlur(gray_u8, (0, 0), sigmaX=sigma, sigmaY=sigma)
+    norm = (gray_u8.astype(np.float32) / np.maximum(bg.astype(np.float32), 1.0)) * NORM_TARGET_BG
+    return np.clip(norm, 0.0, 255.0).astype(np.uint8)
+
+
+def normalize_cell_background(cell_u8: np.ndarray) -> np.ndarray:
+    """Chuẩn hóa nền giấy về ~245 cho ảnh ô đã cắt sẵn (từ Afifi / Kaggle / zip app)."""
+    p90 = float(np.percentile(cell_u8, 90))
+    if p90 < 40.0:
+        return cell_u8
+    scale = NORM_TARGET_BG / p90
+    return np.clip(cell_u8.astype(np.float32) * scale, 0.0, 255.0).astype(np.uint8)
+
+
+def preprocess(gray_u8: np.ndarray, normalize_bg: bool = False) -> np.ndarray:
+    """ĐÚNG NHƯ APP: (tuỳ chọn chuẩn hóa nền giấy cho v2) → resize 32x32 INTER_AREA → float32 / 255."""
+    src = normalize_cell_background(gray_u8) if normalize_bg else gray_u8
+    resized = cv2.resize(src, (INPUT_SIZE, INPUT_SIZE), interpolation=cv2.INTER_AREA)
     return resized.astype(np.float32) / 255.0
 
 
-def augment(gray_u8: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+def augment(gray_u8: np.ndarray, rng: np.random.Generator, faint_pencil_aug: bool = False) -> np.ndarray:
     """Biến đổi ngẫu nhiên khi train, mô phỏng khác biệt thực tế giữa các lần quét."""
     img = gray_u8.astype(np.float32)
     h, w = img.shape
     # Lưới cắt ô cố định nên ô hay lệch vài pixel và to/nhỏ khác nhau một chút
-    scale = rng.uniform(0.92, 1.08)
-    tx, ty = rng.uniform(-2, 2), rng.uniform(-2, 2)
-    matrix = np.array([[scale, 0, (1 - scale) * w / 2 + tx],
-                       [0, scale, (1 - scale) * h / 2 + ty]], dtype=np.float32)
+    scale = rng.uniform(0.90, 1.10)
+    tx, ty = rng.uniform(-2.2, 2.2), rng.uniform(-2.2, 2.2)
+    angle = rng.uniform(-5.0, 5.0)
+    matrix = cv2.getRotationMatrix2D((w / 2.0, h / 2.0), angle, scale)
+    matrix[0, 2] += tx
+    matrix[1, 2] += ty
     img = cv2.warpAffine(img, matrix, (w, h), borderMode=cv2.BORDER_REPLICATE)
-    # Ánh sáng: độ tương phản + độ sáng
+    # Ánh sáng: độ tương phản + độ sáng + mô phỏng bút chì nhạt khi bật v2
     mean = img.mean()
-    img = (img - mean) * rng.uniform(0.75, 1.25) + mean + rng.uniform(-30, 30)
+    contrast_lo = 0.55 if faint_pencil_aug else 0.75
+    img = (img - mean) * rng.uniform(contrast_lo, 1.25) + mean + rng.uniform(-25, 25)
     if rng.random() < 0.3:
         img = cv2.GaussianBlur(img, (3, 3), 0)
     if rng.random() < 0.5:
-        img = img + rng.normal(0, rng.uniform(1, 8), img.shape)
+        img = img + rng.normal(0, rng.uniform(1, 7), img.shape)
     return np.clip(img, 0, 255).astype(np.uint8)
